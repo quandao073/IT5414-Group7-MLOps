@@ -159,6 +159,13 @@ def serve_drift(ctx: Context, port: int = 8001, reload: bool = False) -> None:
 
 
 @task
+def serve_retrain(ctx: Context, port: int = 8002, reload: bool = False) -> None:
+    """Serve the retraining HTTP service locally (called by the Airflow `retrain` DAG); Swagger UI at /docs."""
+    flags = " --reload" if reload else ""
+    ctx.run(f"uv run uvicorn {PROJECT_NAME}.retrain_service:app --port {port}{flags}", echo=True, pty=not WINDOWS)
+
+
+@task
 def serve_frontend(ctx: Context, port: int = 8501) -> None:
     """Serve the Streamlit frontend locally."""
     ctx.run(f"uv run streamlit run src/{PROJECT_NAME}/frontend.py --server.port {port}", echo=True, pty=not WINDOWS)

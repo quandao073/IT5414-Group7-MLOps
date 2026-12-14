@@ -121,7 +121,8 @@ tương đối. Task 2.1.3 (đối chiếu checklist) và 2.1.4 (review chéo) d
 
 *Cả nhóm, Quân tổng hợp*
 
-- Kịch bản vòng khép kín (task 1.7.4): replay 2017 → drift → retrain → promote → API dùng champion mới.
+- Kịch bản vòng khép kín (task 1.7.4): replay 2017 → drift → retrain → promote → API dùng champion mới (`docs/demo_checklist.md`).
+- Video demo dự phòng: https://youtu.be/DPpFxOSadKs
 - Số liệu thực tế: ROC-AUC trước và sau retrain, `drift_share` từng tháng, thời gian một vòng.
 
 ## 11. Đối chiếu yêu cầu và checklist

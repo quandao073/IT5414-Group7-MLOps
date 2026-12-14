@@ -24,8 +24,12 @@ x-airflow: &airflow
     AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "true"
     # Local demo: no login, every visitor of http://localhost:8080 is admin.
     AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_ALL_ADMINS: "true"
-    # Read by the monitor_drift DAG; set a short cron in .env for a demo.
+    # Read by the monitor_drift and retrain DAGs; set short schedules in .env for a demo.
     MONITOR_DRIFT_SCHEDULE: ${MONITOR_DRIFT_SCHEDULE:-*/10 * * * *}
+    RETRAIN_SCHEDULE: ${RETRAIN_SCHEDULE:-@weekly}
+    RETRAIN_SERVICE_URL: http://retrain:8002
+    API_URL: http://api:8000
+    RELOAD_TOKEN: ${RELOAD_TOKEN:-}
   volumes:
     - ./airflow/dags:/opt/airflow/dags
     - airflow-logs:/opt/airflow/logs
@@ -77,6 +81,30 @@ services:
       - ./data/processed:/app/data/processed:ro
     depends_on:
       postgres: {condition: service_healthy}
+    restart: unless-stopped
+
+  # Retrain HTTP service (1.7.2, contract C15): called by the Airflow `retrain` DAG. Reuses train.dockerfile.
+  retrain:
+    build:
+      context: .
+      dockerfile: dockerfiles/train.dockerfile
+    entrypoint: ["uvicorn", "hotel_booking.retrain_service:app", "--host", "0.0.0.0", "--port", "8002"]
+    ports: ["8002:8002"]
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-mlops}:${POSTGRES_PASSWORD:-mlops}@postgres:5432/hotel
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+      MPLBACKEND: Agg
+    volumes:
+      - ./data/processed:/app/data/processed:ro
+      - ./models:/app/models
+    depends_on:
+      postgres: {condition: service_healthy}
+      mlflow: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8002/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
     restart: unless-stopped
 
   # Prometheus (1.6.7): scrapes the API and the drift service, evaluates monitoring/prometheus/alerts.yml.

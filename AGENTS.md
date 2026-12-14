@@ -24,6 +24,9 @@
       into `reports/durability/` plus the figures in `reports/figures/`.
 * `uv run invoke serve-drift [--reload]` serves the drift detection service on port 8001 (needs `DATABASE_URL`);
     the Airflow DAG `airflow/dags/monitor_drift.py` calls it. See contract C14 in `docs/source/contracts.md`.
+* `uv run invoke serve-retrain [--reload]` serves the retrain HTTP service on port 8002;
+    the Airflow DAG `airflow/dags/retrain.py` calls `POST /retrain` and then `POST /reload` on the API.
+    See contract C15 in `docs/source/contracts.md`.
 * The project uses `pre-commit` for managing pre-commit hooks. To run all hooks on all files, use
     `uv run pre-commit run --all-files`. For more information, refer to the `.pre-commit-config.yaml` file.
 * The project has a Streamlit frontend. Run it with `uv run invoke serve-frontend` (needs the API from

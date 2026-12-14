@@ -187,6 +187,8 @@ Bản sửa được: [reports/figures/architecture.excalidraw](reports/figures/
 
 **Vòng huấn luyện lại:** DAG `retrain` được kích hoạt theo lịch (chu kỳ cấu hình được) hoặc bởi DAG `monitor_drift` khi tỉ lệ cột bị drift vượt ngưỡng. Mỗi lần chạy: lấy dữ liệu đã có nhãn → kiểm tra schema → huấn luyện → đăng ký mô hình với alias `challenger` → so sánh với `champion` trên tháng có nhãn gần nhất → promote nếu tốt hơn → API nạp lại `champion`.
 
+**Demo vòng khép kín:** [Video demo trên YouTube](https://youtu.be/DPpFxOSadKs) · kịch bản chạy lại từng bước: [docs/demo_checklist.md](docs/demo_checklist.md).
+
 ## 7. Cấu trúc thư mục
 
 ```text
@@ -234,4 +236,3 @@ Trang tài liệu công khai: **https://quandao073.github.io/IT5414-Group7-MLOps
 - Build kiểm tra: `uv run invoke build-docs` (chạy `mkdocs build --strict`, cảnh báo link gãy là lỗi).
 - Workflow `.github/workflows/docs.yaml` build và deploy lên GitHub Pages mỗi khi `main` thay đổi.
 - Bật Pages một lần: **Settings → Pages → Source: GitHub Actions**.
-

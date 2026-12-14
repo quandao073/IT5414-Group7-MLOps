@@ -423,3 +423,21 @@ lấy `decision_threshold`, `input_schema` từ `model_card.json` của run đó
 `hotel-booking-cancellation/<số version>`. Alias chưa có hoặc MLflow không trả lời thì API khởi động không có mô hình,
 hoặc `/reload` trả `503` và giữ mô hình cũ. Version trong Registry không chứa đồ thị ONNX, nên `MODEL_BACKEND=onnx`
 chỉ dùng với `MODEL_SOURCE=file`. Sau khi promote, DAG `retrain` gọi `POST /reload` để API chuyển sang champion mới.
+
+## C15. Retrain service và DAG `retrain`
+
+Service FastAPI riêng (`src/hotel_booking/retrain_service.py`, cổng 8002, tái sử dụng `dockerfiles/train.dockerfile`),
+được DAG `retrain` (`airflow/dags/retrain.py`) gọi qua HTTP để giữ image Airflow không cần dependency dự án.
+Chạy local: `uv run invoke serve-retrain`.
+
+| Endpoint | Ý nghĩa |
+|---|---|
+| `GET /health` | `status`, `busy`, `database` (có `DATABASE_URL` hay không), `mlflow_tracking_uri` |
+| `POST /retrain` | Body tùy chọn `{"reason", "window", "drift_share", "overrides"}`; chạy `retrain.retrain()` và trả `{"reason", "window", "eval_window", "promoted", "metrics", "comparison"}`. Trả `409` nếu đang có một lần retrain khác chạy |
+
+- Khi `DATABASE_URL` có dữ liệu trong `prediction_logs` + `labels` (tối thiểu 20 dòng và đủ 2 lớp ở tháng mới nhất),
+  `retrain()` dùng **tháng có nhãn mới nhất** làm tập đánh giá chung cho cả `champion` hiện tại và `challenger` mới,
+  còn các tháng cũ hơn được ghép vào tập train. Khi chưa có nhãn mới trong DB, tự động quay về `train.csv`/`test.csv`.
+- **DAG `retrain`** (`airflow/dags/retrain.py`): chạy theo lịch `RETRAIN_SCHEDULE` (mặc định `@weekly`) hoặc do
+  `monitor_drift` trigger; gọi `POST http://retrain:8002/retrain` → nếu `promoted=true` thì gọi
+  `POST http://api:8000/reload` (C7) và xác nhận `model_version` qua `GET http://api:8000/health`.

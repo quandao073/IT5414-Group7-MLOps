@@ -87,17 +87,13 @@ Airflow 3 chạy trong docker compose, giao diện tại `http://localhost:8080`
 
 | DAG | Lịch | Việc làm |
 |---|---|---|
-| `stack_health` | chạy tay | Gọi `/health` của `api`, `mlflow` và `drift` |
+| `stack_health` | chạy tay | Gọi `/health` của `api`, `mlflow`, `drift` và `retrain` |
 | `monitor_drift` | mặc định `*/10 * * * *` (`MONITOR_DRIFT_SCHEDULE`) | Gọi `/drift/latest`; nếu `drift_share` vượt `drift_share_threshold` (mặc định 0.5) và là tháng mới thì trigger DAG `retrain` |
+| `retrain` | mặc định `@weekly` (`RETRAIN_SCHEDULE`) hoặc do `monitor_drift` trigger | Gọi `POST http://retrain:8002/retrain`; nếu challenger được promote lên champion thì gọi `POST http://api:8000/reload` và xác nhận qua `GET /health` |
 
 `monitor_drift` ghi tháng vừa trigger vào Variable `monitor_drift_last_window`, nên mỗi tháng
-chỉ gây huấn luyện lại tối đa một lần. DAG chỉ điều phối qua HTTP; phép tính drift nằm trong
-drift service.
-
-!!! note "DAG `retrain`"
-    Repo hiện có `airflow/dags/monitor_drift.py` và `airflow/dags/stack_health.py`.
-    `monitor_drift` trigger DAG id `retrain`; nếu DAG đó chưa có trong `airflow/dags/` thì
-    trigger không chạy. Khi cần huấn luyện lại ngay, dùng `uv run invoke retrain` bên dưới.
+chỉ gây huấn luyện lại tối đa một lần. Cả hai DAG chỉ điều phối qua HTTP; phép tính drift nằm
+trong service `drift` và huấn luyện lại nằm trong service `retrain`.
 
 ## Huấn luyện lại và promote
 
@@ -172,6 +168,7 @@ docker compose down
 | `seaweedfs` | 8333 | S3-compatible cho artifact và DVC remote `local` |
 | `airflow-apiserver`, `airflow-scheduler`, `airflow-dag-processor` | 8080 | Airflow 3, LocalExecutor |
 | `drift` | 8001 | Drift service, đọc `prediction_logs` |
+| `retrain` | 8002 | Retrain service (`train.dockerfile`), đọc nhãn mới từ PostgreSQL và đăng ký lên MLflow |
 | `prometheus` | 9090 | Scrape `api` và `drift`, đánh giá cảnh báo |
 | `grafana` | 3000 | Dashboard |
 
