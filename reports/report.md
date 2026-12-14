@@ -66,13 +66,119 @@ tương đối. Task 2.1.3 (đối chiếu checklist) và 2.1.4 (review chéo) d
 
 *Người viết: Đức*
 
-- 5.1 FastAPI: `/predict`, `/predict/batch`, schema pydantic, cảnh báo giá trị lạ (C1).
-- 5.2 Nạp mô hình: từ file có checksum hoặc từ MLflow Registry (`MODEL_SOURCE=mlflow`), `POST /reload` không cần
-  khởi động lại (C6, C7).
-- 5.3 ONNX: converter tự viết, kiểm tra khớp sklearn, benchmark latency/throughput/kích thước
-  (`reports/serving_benchmark.md`).
-- 5.4 Log dự đoán vào PostgreSQL bằng background task, nhãn trễ qua replay (C9).
-- 5.5 Docker image và GHCR.
+Serving đưa mô hình thành một dịch vụ dự đoán dùng được trong hệ thống: nhận bản ghi đặt phòng thô qua REST, dùng
+đúng pipeline đã train, đổi mô hình mà không dừng dịch vụ, chạy nhanh hơn bằng ONNX và để lại dữ liệu cho giám sát
+(metrics, log input/output) cũng như cho vòng huấn luyện lại. Mã nguồn nằm trong `src/hotel_booking/` (`api.py`,
+`schemas.py`, `loader.py`, `onnx_export.py`, `monitoring.py`, `prediction_log.py`, `replay.py`); các quy ước dùng
+chung với module khác nằm trong `docs/source/contracts.md` (C1, C2, C4, C6–C10, C12).
+
+### 5.1 FastAPI và schema đầu vào
+
+| Endpoint | Vai trò |
+|---|---|
+| `GET /health` | Trạng thái, mô hình đã nạp chưa, `model_version`, có ghi log hay không |
+| `POST /predict` | Dự đoán một đặt phòng |
+| `POST /predict/batch` | Dự đoán 1–10 000 đặt phòng, giữ đúng thứ tự |
+| `POST /reload` | Nạp lại mô hình từ nguồn (mục 5.2) |
+| `GET /metrics` | Metrics Prometheus (mục 7.2) |
+
+- Đầu vào là model pydantic `Booking` gồm đúng 26 cột `config.MODEL_INPUT_COLUMNS` biết được tại thời điểm đặt phòng;
+  các cột rò rỉ nhãn (`reservation_status*`) và cột chỉ biết sau khi đặt không có trong schema, trường lạ bị từ chối.
+  Sai kiểu, thiếu cột hay giá trị không thể có (ngày 32, `lead_time` âm) trả `422` kèm tên cột.
+- Giá trị đúng định dạng nhưng chưa gặp trong train (category mới, số ngoài khoảng train) **vẫn được dự đoán** và
+  được báo trong trường `warnings` của response (dùng `data.validate_inputs`). Từ chối những giá trị này sẽ che mất
+  đúng loại thay đổi mà giám sát drift cần thấy.
+- Response trả xác suất hủy (`predict_proba[:, 1]`), quyết định theo ngưỡng của model card, ngưỡng và `model_version`.
+- `rooms_in_booking` bỏ trống thì được đếm từ các bản ghi giống hệt nhau trong cùng request, đúng như cách tính lúc
+  train (`data.add_group_size`), nên dữ liệu lúc phục vụ không lệch với lúc huấn luyện.
+- Contract C1 và các JSON mẫu (`docs/examples/`) có từ đầu dự án để Frontend, load test và replay làm song song mà không
+  phải chờ API xong.
+
+### 5.2 Nạp mô hình và thay mô hình không dừng dịch vụ
+
+Mô hình được nạp qua một interface `ModelSource`, chọn bằng biến môi trường `MODEL_SOURCE`:
+
+| Nguồn | Nạp từ | Kiểm tra |
+|---|---|---|
+| `file` (mặc định) | `models/model.joblib` + `model_card.json` (C2) | Card ghi `artifact_sha256`; API hash và nạp cùng một lượt đọc file nên không bao giờ phục vụ một model đang ghi dở cùng card của model khác |
+| `mlflow` | Version đang giữ alias `champion` của `hotel-booking-cancellation` trên MLflow Registry (C6) | Ngưỡng và schema lấy từ `model_card.json` của run nguồn; `model_version` có dạng `hotel-booking-cancellation/<version>` |
+
+- `POST /reload` nạp lại từ nguồn mà không khởi động lại container. Nạp thất bại (thiếu file, sai checksum, alias chưa
+  có, MLflow không trả lời) trả `503` và **giữ mô hình cũ**; hai lệnh reload cùng lúc chạy lần lượt; có thể bắt buộc
+  header `X-Reload-Token` (C7).
+- `model_version` có trong mọi response, trong metric `api_model_info` và trong log, nên luôn biết một dự đoán do mô
+  hình nào tạo ra.
+- Đã chạy thử với MLflow server thật: Training đăng ký v1 → promote → API phục vụ `hotel-booking-cancellation/1` →
+  `retrain` promote v2 → `POST /reload` → API chuyển sang `/2` mà không gián đoạn.
+
+### 5.3 ONNX
+
+`BookingFeatureBuilder` là code pandas nên vẫn chạy bằng Python; phần sau nó (impute, log1p, scale, one-hot, bộ phân
+loại) được export thành đồ thị ONNX và chạy bằng ONNX Runtime khi đặt `MODEL_BACKEND=onnx`. Champion được export mỗi
+thành viên (Random Forest, XGBoost, LightGBM) thành một đồ thị rồi lấy trung bình như `AveragingClassifier`.
+
+skl2onnx không tự chuyển được pipeline của dự án, nên phải viết thêm:
+
+- converter cho bước `log1p_nonnegative` (hàm tự viết trong `FunctionTransformer`): `log(1 + max(x, 0))`;
+- converter cho `OneHotEncoder` có category hiếm (`min_frequency=30`, `handle_unknown="infrequent_if_exist"`), tính
+  năng skl2onnx chưa hỗ trợ: mỗi cột qua một `LabelEncoder` (category → cột đầu ra, category hiếm và category chưa gặp
+  về cột "infrequent"), so với chỉ số cột rồi ghép lại;
+- đăng ký converter LightGBM và XGBoost của `onnxmltools`; tên feature của XGBoost và imputer cột chữ được chỉnh trên
+  bản sao để converter chấp nhận, mô hình gốc không đổi.
+
+Khi export, xác suất ONNX được so với scikit-learn: trên 5 000 dòng test thật lệch tối đa 1,42·10⁻⁷ (Logistic
+Regression) và 2,84·10⁻⁷ (champion), nên hai backend cho cùng quyết định. Model card ghi danh sách đồ thị kèm `sha256`;
+API từ chối nạp đồ thị không khớp.
+
+**Bảng 5.1 – joblib và ONNX trên `test.csv` thật** (laptop Windows 11, CPU 8 luồng; thời gian gọi mô hình gồm tạo đặc
+trưng và suy luận, không gồm HTTP; chi tiết và cách chạy lại trong `reports/serving_benchmark.md`):
+
+| Mô hình | Backend | 1 bản ghi p50 (ms) | 1 bản ghi p95 (ms) | Lô 1000 p50 (ms) | Bản ghi/giây | Artifact (MB) |
+|---|---|---:|---:|---:|---:|---:|
+| Logistic Regression | joblib | 28,8 | 42,3 | 41,8 | 23 945 | 0,027 |
+| Logistic Regression | ONNX | 19,1 | 26,0 | 30,1 | 33 207 | 0,015 |
+| Champion | joblib | 169,7 | 312,7 | 231,8 | 4 314 | 70,4 |
+| Champion | ONNX | 110,9 | 168,5 | 142,7 | 7 007 | 34,7 |
+
+Với champion, ONNX giảm độ trễ một bản ghi khoảng 35 % (p95 giảm gần một nửa), tăng thông lượng theo lô khoảng 1,6
+lần và giảm một nửa kích thước phần suy luận. Với Logistic Regression thời gian chủ yếu nằm ở bước tạo đặc trưng bằng
+pandas, chạy giống nhau ở cả hai backend, nên ONNX chỉ nhanh hơn khoảng một phần ba. Đánh đổi: converter phải được cập
+nhật khi bước tiền xử lý thay đổi (`tests/test_onnx.py` báo ngay nếu hai backend lệch nhau). Backend ONNX hiện chỉ dùng
+với nguồn file, vì version trong Registry chưa chứa đồ thị ONNX.
+
+### 5.4 Log dự đoán và nhãn trễ
+
+- Khi có `DATABASE_URL`, mỗi đặt phòng được chấm ghi một dòng vào bảng `prediction_logs` của PostgreSQL (C9): input
+  đúng như mô hình nhận (JSONB), xác suất, ngưỡng, quyết định, `model_version`, backend, độ trễ, cảnh báo, cùng
+  `booking_id` và `replay_month` nếu client gửi kèm. Việc ghi chạy trong background task **sau khi đã trả response**,
+  nên không làm chậm request; ghi lỗi chỉ tăng metric `api_prediction_log_errors_total`, request vẫn thành công. API
+  tự tạo bảng còn thiếu lúc khởi động.
+- Script replay (`replay.py`) phát lại các đặt phòng 01–08/2017 theo từng tháng vào `/predict/batch`, tốc độ cấu hình
+  được. Nhãn thật của tháng M chỉ được ghi vào bảng `labels` **sau khi** đã phát xong tháng M, mô phỏng độ trễ giữa lúc
+  dự đoán và lúc biết khách có hủy hay không.
+- Drift service (mục 7.1) đọc `prediction_logs` theo `replay_month` để so với dữ liệu train; Training dùng log nối với
+  `labels` để lấy dữ liệu có nhãn khi retrain (truy vấn mẫu trong `docs/examples/sql/queries.sql`). Đã chạy thử trên
+  `docker-compose.yml`: replay hai tháng ghi 1 497 dòng log, drift service đọc đúng từng tháng.
+
+### 5.5 Docker image và GHCR
+
+- `dockerfiles/api.dockerfile` dựa trên `python:3.12-slim-bookworm` (có `libgomp1` cho LightGBM/XGBoost), build
+  multi-stage với `uv sync --frozen --no-dev` để image chỉ chứa dependency chính đã khóa trong `uv.lock`. Container chạy
+  bằng user không phải root và có healthcheck gọi `/health`.
+- Mô hình không đóng gói trong image: với nguồn file, `./models` được mount chỉ đọc vào `/app/models`; với nguồn
+  MLflow, API tải model từ Registry. Nhờ đó cùng một image phục vụ được mọi version mà không phải build lại.
+- Workflow `Docker images` build image `api` và `train` trên mỗi pull request đụng tới `dockerfiles/`, và đẩy lên GHCR
+  (`ghcr.io/<owner>/it5414-group7-mlops-api`, tag theo commit và `latest`) khi merge vào `main` (mục 9).
+
+**Kiểm thử:** 61 test riêng cho phần Serving (API, metrics, reload, ONNX, nguồn MLflow, log dự đoán, replay) chạy trên
+CI với Ubuntu, Windows và macOS Intel, bằng dữ liệu tổng hợp nên không cần dữ liệu thật; trên runner Intel macOS không có
+`onnxruntime`, các test ONNX tự bỏ qua.
+
+**Hạn chế:** tạo đặc trưng bằng pandas giới hạn độ trễ một bản ghi; ONNX chưa phục vụ được từ Registry; `/predict` chưa
+có xác thực vì hệ thống chỉ chạy local.
+
+Hình cần bổ sung: ảnh Swagger UI `/docs` (Hình 5.1) và ảnh panel Serving trên dashboard Grafana khi replay (dùng chung
+với mục 7.2).
 
 ## 6. Frontend và chất lượng
 
